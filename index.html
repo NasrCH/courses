@@ -141,6 +141,39 @@
             cursor: pointer; padding: 6px; border-radius: 8px; transition: all 0.2s;
         }
         .btn-del-item:hover { color: #e74c3c; background: #ffeaea; }
+        .btn-edit-item {
+            background: none; border: none; color: var(--border);
+            cursor: pointer; padding: 6px; border-radius: 8px; transition: all 0.2s;
+        }
+        .btn-edit-item:hover { color: var(--accent2); background: #e8f5e9; }
+        .item-actions { display: flex; align-items: center; gap: 2px; }
+
+        /* Modale d'édition */
+        .modal-backdrop {
+            display: none; position: fixed; inset: 0; z-index: 1000;
+            background: rgba(26,26,26,0.45); align-items: flex-end; justify-content: center;
+        }
+        .modal-backdrop.open { display: flex; }
+        .modal {
+            background: var(--surface); width: 100%; max-width: 520px;
+            border-radius: var(--radius) var(--radius) 0 0; padding: 20px 20px 28px;
+            box-shadow: var(--shadow); animation: slideUp 0.25s ease;
+        }
+        @keyframes slideUp { from { transform: translateY(40px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+        .modal h2 { font-family: 'Syne', sans-serif; font-size: 1.2rem; font-weight: 800; margin-bottom: 16px; }
+        .modal label { display: block; font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin: 12px 0 6px; }
+        .modal input, .modal select {
+            width: 100%; padding: 12px 14px; font-size: 1rem; font-family: 'DM Sans', sans-serif;
+            border: 1.5px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--text);
+        }
+        .modal input:focus, .modal select:focus { outline: none; border-color: var(--accent); }
+        .modal-actions { display: flex; gap: 10px; margin-top: 20px; }
+        .modal-actions button {
+            flex: 1; padding: 13px; border-radius: 12px; font-size: 0.95rem; font-weight: 600;
+            font-family: 'DM Sans', sans-serif; cursor: pointer; border: none;
+        }
+        .btn-cancel { background: var(--bg); color: var(--muted); }
+        .btn-save { background: var(--accent); color: white; }
 
         .add-item-bar { display: flex; gap: 6px; padding: 8px 10px 10px; }
         .add-item-bar input {
@@ -221,6 +254,12 @@
         const messaging = getMessaging(app);
         const colRef = collection(db, "courses");
         let allDocs = [];
+        const LEGACY_CAT = '📦 DIVERS'; // bloc synthétique pour les articles d'avant les catégories
+
+        // ---- ESCAPING (noms injectés dans innerHTML et dans des onclick="...('...')") ----
+        const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        // Pour un argument de chaîne JS placé dans un attribut onclick : échappe d'abord pour JS, puis pour HTML
+        const jsArg = s => escHtml(String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
 
         // ---- DEVICE ID unique par appareil ----
         let deviceId = localStorage.getItem('deviceId');
@@ -410,6 +449,55 @@
         };
 
         // ---- RENDER ----
+        // ---- EDITION / DEPLACEMENT D'UN ARTICLE ----
+        // La modale vit hors de #categoriesContainer : le re-render Firestore ne la détruit pas.
+        let editingId = null;
+
+        window.openEdit = (id) => {
+            const item = allDocs.find(d => d.id === id);
+            if (!item) return;
+            editingId = id;
+            const nameInput = document.getElementById('editName');
+            const catSelect = document.getElementById('editCat');
+            const current = item.type ? item.category : LEGACY_CAT;
+            const cats = allDocs.filter(d => d.type === 'category').map(d => d.name);
+            if (!cats.includes(current)) cats.unshift(current);
+            catSelect.innerHTML = cats.map(c => `<option value="${escHtml(c)}" ${c === current ? 'selected' : ''}>${escHtml(c)}</option>`).join('');
+            nameInput.value = item.name;
+            document.getElementById('editModal').classList.add('open');
+            setTimeout(() => nameInput.focus(), 50);
+        };
+
+        window.closeEdit = () => {
+            editingId = null;
+            document.getElementById('editModal').classList.remove('open');
+        };
+
+        window.saveEdit = async () => {
+            if (!editingId) return;
+            const item = allDocs.find(d => d.id === editingId);
+            if (!item) { closeEdit(); showToast('Article introuvable (supprimé ?)'); return; }
+            const name = document.getElementById('editName').value.trim();
+            const cat = document.getElementById('editCat').value;
+            if (!name) return;
+            const update = {};
+            if (name !== item.name) update.name = name;
+            const currentCat = item.type ? item.category : LEGACY_CAT;
+            if (cat !== currentCat && cat !== LEGACY_CAT) {
+                update.category = cat;
+                if (!item.type) update.type = 'item'; // un article legacy déplacé devient un article normal
+            }
+            if (Object.keys(update).length === 0) { closeEdit(); return; }
+            try {
+                await updateDoc(doc(db, "courses", editingId), update);
+                closeEdit();
+                showToast(update.category ? `"${name}" déplacé vers ${cat}` : `"${name}" modifié ✓`);
+            } catch (err) {
+                console.error(err);
+                showToast('Échec de la modification');
+            }
+        };
+
         function render() {
             const container = document.getElementById('categoriesContainer');
             const categories = allDocs.filter(d => d.type === 'category');
@@ -420,12 +508,21 @@
                 return;
             }
 
+            // Sauvegarder ce que l'utilisateur est en train de taper : le re-render déclenché
+            // par l'autre téléphone ne doit pas effacer le champ en cours de saisie.
+            const typed = {};
+            container.querySelectorAll('.add-item-bar input').forEach(i => { if (i.value) typed[i.id] = i.value; });
+            const focusedId = document.activeElement && container.contains(document.activeElement) ? document.activeElement.id : null;
+
             container.innerHTML = '';
-            if (legacyItems.length > 0) renderBlock(container, '📦 DIVERS', legacyItems, true, true);
+            if (legacyItems.length > 0) renderBlock(container, LEGACY_CAT, legacyItems, true, true);
             categories.forEach(cat => {
                 const items = allDocs.filter(d => d.type === 'item' && d.category === cat.name);
                 renderBlock(container, cat.name, items, true, false);
             });
+
+            Object.entries(typed).forEach(([id, v]) => { const el = document.getElementById(id); if (el) el.value = v; });
+            if (focusedId) { const el = document.getElementById(focusedId); if (el) el.focus(); }
         }
 
         function renderBlock(container, catName, items, deletable, isLegacy) {
@@ -439,14 +536,14 @@
             block.id = 'cat-' + safeId;
 
             block.innerHTML = `
-                <div class="category-header" onclick="toggleCategory('${catName}')">
+                <div class="category-header" onclick="toggleCategory('${jsArg(catName)}')">
                     <div class="category-title">
-                        🏪 ${catName}
+                        🏪 ${escHtml(catName)}
                         <span class="category-count">${checked}/${total}</span>
                     </div>
                     <div class="category-actions">
-                        <button class="btn-clear-cat" onclick="event.stopPropagation(); clearChecked('${catName}', ${isLegacy})" title="Supprimer les cochés">🧹</button>
-                        <button class="btn-del-cat" onclick="event.stopPropagation(); deleteCategory('${catName}', ${isLegacy})">✕</button>
+                        <button class="btn-clear-cat" onclick="event.stopPropagation(); clearChecked('${jsArg(catName)}', ${isLegacy})" title="Supprimer les cochés">🧹</button>
+                        <button class="btn-del-cat" onclick="event.stopPropagation(); deleteCategory('${jsArg(catName)}', ${isLegacy})">✕</button>
                         <span class="toggle-icon">▾</span>
                     </div>
                 </div>
@@ -462,20 +559,27 @@
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/>
                                         </svg>
                                     </div>
-                                    <span class="item-name">${item.name}</span>
+                                    <span class="item-name">${escHtml(item.name)}</span>
                                 </div>
-                                <button class="btn-del-item" onclick="deleteItem('${item.id}')">
-                                    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
-                                    </svg>
-                                </button>
+                                <div class="item-actions">
+                                    <button class="btn-edit-item" onclick="openEdit('${item.id}')" title="Modifier / déplacer">
+                                        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
+                                        </svg>
+                                    </button>
+                                    <button class="btn-del-item" onclick="deleteItem('${item.id}')">
+                                        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                                        </svg>
+                                    </button>
+                                </div>
                             </li>
                         `).join('')}
                 </ul>
                 <div class="add-item-bar">
                     <input type="text" id="input-${safeId}" placeholder="Ajouter un article..."
-                           onkeypress="if(event.key==='Enter') addItem('${catName}')">
-                    <button class="btn-add-item" onclick="addItem('${catName}')">
+                           onkeypress="if(event.key==='Enter') addItem('${jsArg(catName)}')">
+                    <button class="btn-add-item" onclick="addItem('${jsArg(catName)}')">
                         <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/>
                         </svg>
@@ -552,6 +656,20 @@
 </div>
 
 <div class="toast" id="toast"></div>
+
+<div class="modal-backdrop" id="editModal" onclick="if (event.target === this) closeEdit()">
+    <div class="modal">
+        <h2>Modifier l'article</h2>
+        <label for="editName">Nom</label>
+        <input type="text" id="editName" onkeypress="if(event.key==='Enter') saveEdit()">
+        <label for="editCat">Catégorie</label>
+        <select id="editCat"></select>
+        <div class="modal-actions">
+            <button class="btn-cancel" onclick="closeEdit()">Annuler</button>
+            <button class="btn-save" onclick="saveEdit()">Enregistrer</button>
+        </div>
+    </div>
+</div>
 
 </body>
 </html>

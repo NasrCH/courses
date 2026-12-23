@@ -1,4 +1,4 @@
-// sw.js — Service Worker Courses Duo v5
+// sw.js — Service Worker Courses Duo v6
 // Gère les notifications push en arrière-plan (même app fermée)
 
 importScripts('https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js');
@@ -49,7 +49,7 @@ self.addEventListener('notificationclick', (event) => {
 });
 
 // Cache pour le mode offline
-const CACHE_NAME = 'courses-duo-v5';
+const CACHE_NAME = 'courses-duo-v6';
 const CACHE_URLS = ['/courses/', '/courses/index.html', '/courses/manifest.json', '/courses/icons/icon-192.png', '/courses/icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

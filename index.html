@@ -147,6 +147,12 @@
         }
         .btn-edit-item:hover { color: var(--accent2); background: #e8f5e9; }
         .item-actions { display: flex; align-items: center; gap: 2px; }
+        .theme-label {
+            list-style: none; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.6px;
+            text-transform: uppercase; color: var(--muted); padding: 12px 12px 4px;
+            border-top: 1px solid var(--border);
+        }
+        .theme-label:first-child { border-top: none; padding-top: 8px; }
 
         /* Modale d'édition */
         .modal-backdrop {
@@ -254,12 +260,89 @@
         const messaging = getMessaging(app);
         const colRef = collection(db, "courses");
         let allDocs = [];
-        const LEGACY_CAT = '📦 DIVERS'; // bloc synthétique pour les articles d'avant les catégories
+        const LEGACY_CAT = '📦 DIVERS'; // bloc synthétique pour les articles d'avant les magasins
 
         // ---- ESCAPING (noms injectés dans innerHTML et dans des onclick="...('...')") ----
         const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
         // Pour un argument de chaîne JS placé dans un attribut onclick : échappe d'abord pour JS, puis pour HTML
         const jsArg = s => escHtml(String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+
+        // ---- RAYONS (thèmes) ----
+        // Ordre = parcours typique en magasin. La clé est stockée dans Firestore, le libellé peut changer.
+        const THEMES = [
+            { key: 'fruits',     emoji: '🥦', label: 'Fruits & légumes' },
+            { key: 'boulangerie',emoji: '🥖', label: 'Boulangerie' },
+            { key: 'cremerie',   emoji: '🧀', label: 'Crèmerie & œufs' },
+            { key: 'viande',     emoji: '🥩', label: 'Viande & poisson' },
+            { key: 'sale',       emoji: '🥫', label: 'Épicerie salée' },
+            { key: 'sucre',      emoji: '🍫', label: 'Épicerie sucrée' },
+            { key: 'boissons',   emoji: '🥤', label: 'Boissons' },
+            { key: 'surgeles',   emoji: '🧊', label: 'Surgelés' },
+            { key: 'hygiene',    emoji: '🧴', label: 'Hygiène & beauté' },
+            { key: 'entretien',  emoji: '🧽', label: 'Entretien & maison' },
+            { key: 'bebe',       emoji: '🐾', label: 'Bébé & animaux' },
+            { key: 'divers',     emoji: '📦', label: 'Divers' },
+        ];
+        const THEME_BY_KEY = Object.fromEntries(THEMES.map(t => [t.key, t]));
+        const DEFAULT_THEME = 'divers';
+
+        // Mots-clés normalisés (minuscules, sans accent, au singulier). Les clés à deux mots sont testées en premier.
+        const THEME_KEYWORDS = {
+            fruits: 'fruit legume pomme poire banane orange clementine mandarine citron fraise framboise myrtille cerise raisin peche abricot prune melon pasteque kiwi ananas mangue avocat tomate salade laitue batavia roquette mache epinard carotte courgette aubergine poivron concombre oignon echalote ail poireau chou brocoli haricot pois patate champignon radis betterave celeri fenouil navet potiron courge citrouille persil basilic coriandre menthe ciboulette herbe gingembre grenade figue datte noix amande noisette litchi nectarine pamplemousse endive artichaut asperge blette cresson',
+            boulangerie: 'pain baguette croissant brioche viennoiserie chocolatine tarte gateau patisserie biscotte wrap tortilla pita bagel naan burger bun',
+            cremerie: 'lait yaourt yogourt fromage beurre creme oeuf margarine camembert comte emmental gruyere mozzarella parmesan feta chevre brie raclette skyr kefir flan danette boursin kiri vache suisse actimel activia mascarpone ricotta cheddar',
+            viande: 'viande poulet boeuf porc veau agneau dinde steak hache escalope cotelette cote saucisse saucisson merguez jambon bacon lardon charcuterie pate rillette chorizo salami poisson saumon thon cabillaud crevette moule surimi truite sardine maquereau lieu colin filet roti lapin canard foie nugget kebab knacki boudin andouillette brochette',
+            sale: 'pates riz quinoa semoule boulgour lentille conserve boite sauce ketchup mayonnaise moutarde vinaigre huile sel poivre epice curry paprika cumin bouillon soupe nouille ramen chips cacahuete apero olive cornichon mais coulis cracker tuc crouton pesto tahini houmous tofu lasagne gnocchi ravioli puree polenta couscous',
+            sucre: 'sucre farine levure chocolat cacao biscuit cookie cereale muesli granola confiture miel nutella tartiner cafe the tisane infusion chicoree compote bonbon caramel vanille madeleine barre pepite speculoos oreo prince kinder crepe gaufre dessert glacage sablé sable chamallow',
+            boissons: 'eau jus soda coca cola limonade biere vin champagne cidre sirop orangina fanta sprite perrier evian volvic cristaline badoit whisky rhum vodka pastis ricard aperitif alcool boisson nectar smoothie kombucha redbull monster schweppes tonic',
+            surgeles: 'surgele glace sorbet congele frite pizza pane batonnet magnum esquimau cone picard',
+            hygiene: 'savon shampoing shampooing douche dentifrice brosse deodorant deo rasoir coton toilette pq serviette tampon mouchoir kleenex solaire lotion parfum maquillage demaquillant lingette protection preservatif medicament doliprane pansement vitamine pharmacie hydratant',
+            entretien: 'lessive adoucissant vaisselle eponge javel nettoyant menager desinfectant poubelle sopalin essuie aluminium alu film cellophane cuisson pile ampoule allumette bougie tablette detergent spray vitre balai serpillere chiffon gant insecticide calcaire deboucheur desodorisant congelation',
+            bebe: 'bebe couche biberon croquette patee chat chien litiere animal friandise',
+        };
+        const THEME_PHRASES = {
+            'creme solaire': 'hygiene', 'lait infantile': 'bebe', 'lait bebe': 'bebe', 'petit pot': 'bebe',
+            'papier toilette': 'hygiene', 'papier cuisson': 'entretien', 'sac poubelle': 'entretien', 'liquide vaisselle': 'entretien',
+            'pate a tartiner': 'sucre', 'pain d epice': 'sucre', 'petit pois': 'fruits', 'pomme de terre': 'fruits',
+            'fromage blanc': 'cremerie', 'creme fraiche': 'cremerie', 'creme dessert': 'cremerie', 'petit suisse': 'cremerie',
+            'sauce tomate': 'sale', 'jus de fruit': 'boissons', 'eau gazeuse': 'boissons', 'thon en boite': 'sale',
+        };
+        const KEYWORD_INDEX = {};
+        Object.entries(THEME_KEYWORDS).forEach(([theme, words]) => words.split(/\s+/).forEach(w => { if (w) KEYWORD_INDEX[w] = theme; }));
+
+        // "Tomates cerises" -> "tomate cerise" ; sert aussi d'identifiant pour la mémoire des corrections
+        function normalizeName(name) {
+            return String(name).toLowerCase()
+                .replace(/œ/g, 'oe').replace(/æ/g, 'ae')
+                .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^a-z0-9]+/g, ' ').trim();
+        }
+        const singular = w => (w.length > 3 && /[sx]$/.test(w)) ? w.slice(0, -1) : w;
+
+        function detectTheme(name) {
+            const norm = normalizeName(name);
+            if (!norm) return DEFAULT_THEME;
+            for (const [phrase, theme] of Object.entries(THEME_PHRASES)) {
+                if (norm.includes(phrase)) return theme;
+            }
+            for (const word of norm.split(' ')) {
+                const hit = KEYWORD_INDEX[word] || KEYWORD_INDEX[singular(word)];
+                if (hit) return hit;
+            }
+            return DEFAULT_THEME;
+        }
+
+        // Corrections manuelles mémorisées dans Firestore (product_themes/{normalizedName} -> {theme})
+        let learnedThemes = {};
+        const learnedRef = collection(db, "product_themes");
+
+        // Rayon effectif d'un article : correction sur l'article > correction apprise > détection > Divers
+        function themeOf(item) {
+            if (item.theme && THEME_BY_KEY[item.theme]) return item.theme;
+            const learned = learnedThemes[normalizeName(item.name)];
+            if (learned && THEME_BY_KEY[learned]) return learned;
+            return detectTheme(item.name);
+        }
 
         // ---- DEVICE ID unique par appareil ----
         let deviceId = localStorage.getItem('deviceId');
@@ -385,7 +468,7 @@
             }
             await addDoc(colRef, { name, type: 'category', checked: false, createdAt: serverTimestamp() });
             input.value = '';
-            showToast(`Catégorie "${name}" ajoutée ✓`);
+            showToast(`Magasin "${name}" ajouté ✓`);
         };
 
         window.deleteCategory = async (catName, isLegacy) => {
@@ -399,7 +482,7 @@
                     .forEach(d => batch.delete(doc(db, "courses", d.id)));
             }
             await batch.commit();
-            showToast('Catégorie supprimée');
+            showToast('Magasin supprimé');
         };
 
         window.clearChecked = async (catName, isLegacy) => {
@@ -428,7 +511,8 @@
             // ✅ On enregistre le deviceId pour savoir qui a ajouté l'article
             await addDoc(colRef, { name, type: 'item', category: catName, checked: false, createdAt: serverTimestamp(), deviceId: deviceId });
             input.value = '';
-            showToast(`"${name}" ajouté !`);
+            const t = THEME_BY_KEY[themeOf({ name })];
+            showToast(`"${name}" ajouté ${t.emoji} ${t.label}`);
 
             // ✅ Notifier les autres appareils via Cloudflare Worker (app fermée incluse)
             if (WORKER_URL) {
@@ -463,6 +547,9 @@
             const cats = allDocs.filter(d => d.type === 'category').map(d => d.name);
             if (!cats.includes(current)) cats.unshift(current);
             catSelect.innerHTML = cats.map(c => `<option value="${escHtml(c)}" ${c === current ? 'selected' : ''}>${escHtml(c)}</option>`).join('');
+            const themeSelect = document.getElementById('editTheme');
+            const currentTheme = themeOf(item);
+            themeSelect.innerHTML = THEMES.map(t => `<option value="${t.key}" ${t.key === currentTheme ? 'selected' : ''}>${t.emoji} ${escHtml(t.label)}</option>`).join('');
             nameInput.value = item.name;
             document.getElementById('editModal').classList.add('open');
             setTimeout(() => nameInput.focus(), 50);
@@ -479,9 +566,15 @@
             if (!item) { closeEdit(); showToast('Article introuvable (supprimé ?)'); return; }
             const name = document.getElementById('editName').value.trim();
             const cat = document.getElementById('editCat').value;
+            const theme = document.getElementById('editTheme').value;
             if (!name) return;
             const update = {};
             if (name !== item.name) update.name = name;
+            // Le rayon a changé par rapport à ce qui serait détecté pour le (nouveau) nom : on fixe
+            // le rayon sur l'article et on mémorise la correction pour les prochains ajouts du même produit.
+            const detectedForName = themeOf({ name, theme: null });
+            const themeChanged = theme !== (item.theme && THEME_BY_KEY[item.theme] ? item.theme : themeOf(item));
+            if (themeChanged || (update.name && theme !== detectedForName)) update.theme = theme;
             const currentCat = item.type ? item.category : LEGACY_CAT;
             if (cat !== currentCat && cat !== LEGACY_CAT) {
                 update.category = cat;
@@ -492,6 +585,14 @@
                 await updateDoc(doc(db, "courses", editingId), update);
                 closeEdit();
                 showToast(update.category ? `"${name}" déplacé vers ${cat}` : `"${name}" modifié ✓`);
+                if (update.theme && update.theme !== detectedForName) {
+                    // Apprentissage : best effort, l'article est déjà corrigé même si cette écriture échoue
+                    setDoc(doc(learnedRef, normalizeName(name)), { theme: update.theme, name, updatedAt: serverTimestamp() })
+                        .catch(err => {
+                            console.warn('product_themes write failed (règle Firestore manquante ?)', err);
+                            showToast('Rayon corrigé, mais non mémorisé (règles Firestore)');
+                        });
+                }
             } catch (err) {
                 console.error(err);
                 showToast('Échec de la modification');
@@ -504,7 +605,7 @@
             const legacyItems = allDocs.filter(d => !d.type);
 
             if (categories.length === 0 && legacyItems.length === 0) {
-                container.innerHTML = `<div class="empty-state"><div class="icon">🛒</div><p>Aucune catégorie.<br>Crée-en une pour commencer !</p></div>`;
+                container.innerHTML = `<div class="empty-state"><div class="icon">🛒</div><p>Aucun magasin.<br>Ajoutes-en un pour commencer !</p></div>`;
                 return;
             }
 
@@ -531,6 +632,12 @@
             const total = items.length;
             const progress = total > 0 ? (checked / total) * 100 : 0;
 
+            // Regroupement par rayon, dans l'ordre du parcours en magasin
+            const groups = THEMES
+                .map(theme => ({ theme, items: items.filter(i => themeOf(i) === theme.key) }))
+                .filter(g => g.items.length > 0);
+            const showThemeLabels = groups.length > 1 || (groups.length === 1 && groups[0].theme.key !== DEFAULT_THEME);
+
             const block = document.createElement('div');
             block.className = 'category-block';
             block.id = 'cat-' + safeId;
@@ -551,7 +658,7 @@
                 <ul class="items-list">
                     ${items.length === 0
                         ? `<li style="padding:10px 12px;color:var(--muted);font-size:0.85rem;">Aucun article — ajoutes-en un !</li>`
-                        : items.map(item => `
+                        : groups.map(g => (showThemeLabels ? `<li class="theme-label">${g.theme.emoji} ${escHtml(g.theme.label)}</li>` : '') + g.items.map(item => `
                             <li class="item-row ${item.checked ? 'checked' : ''}">
                                 <div class="item-left" onclick="toggleItem('${item.id}', ${item.checked})">
                                     <div class="checkbox">
@@ -574,7 +681,7 @@
                                     </button>
                                 </div>
                             </li>
-                        `).join('')}
+                        `).join('')).join('')}
                 </ul>
                 <div class="add-item-bar">
                     <input type="text" id="input-${safeId}" placeholder="Ajouter un article..."
@@ -588,6 +695,14 @@
             `;
             container.appendChild(block);
         }
+
+        // ---- SYNC rayons appris ----
+        onSnapshot(learnedRef, (snapshot) => {
+            const next = {};
+            snapshot.forEach(d => { next[d.id] = d.data().theme; });
+            learnedThemes = next;
+            if (allDocs.length) render();
+        }, (err) => console.warn('[Firestore] product_themes indisponible (règle manquante ?)', err.code));
 
         // ---- SYNC ----
         const q = query(colRef, orderBy("createdAt", "asc"));
@@ -648,9 +763,9 @@
     </div>
 
     <div class="add-category-bar">
-        <input type="text" id="catInput" placeholder="Nouvelle catégorie (ex: LECLERC)"
+        <input type="text" id="catInput" placeholder="Nouveau magasin (ex: LECLERC)"
                onkeypress="if(event.key==='Enter') addCategory()">
-        <button class="btn-cat" onclick="addCategory()">+ CATÉGORIE</button>
+        <button class="btn-cat" onclick="addCategory()">+ MAGASIN</button>
     </div>
     <div id="categoriesContainer"></div>
 </div>
@@ -662,8 +777,10 @@
         <h2>Modifier l'article</h2>
         <label for="editName">Nom</label>
         <input type="text" id="editName" onkeypress="if(event.key==='Enter') saveEdit()">
-        <label for="editCat">Catégorie</label>
+        <label for="editCat">Magasin</label>
         <select id="editCat"></select>
+        <label for="editTheme">Rayon</label>
+        <select id="editTheme"></select>
         <div class="modal-actions">
             <button class="btn-cancel" onclick="closeEdit()">Annuler</button>
             <button class="btn-save" onclick="saveEdit()">Enregistrer</button>

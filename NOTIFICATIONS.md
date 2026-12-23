@@ -94,6 +94,9 @@ service cloud.firestore {
     match /fcm_tokens/{document=**} {
       allow read, write: if true;
     }
+    match /product_themes/{document=**} {
+      allow read, write: if true;
+    }
   }
 }
 ```

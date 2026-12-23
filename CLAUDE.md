@@ -8,6 +8,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 UI strings, comments and `NOTIFICATIONS.md` are in French. Keep new UI strings in French to match; code identifiers and new docs in English.
 
+Vocabulary mismatch to keep in mind: the UI says **magasin** (store) for what the data model and code call `category`, and **rayon** (store aisle) for what the code calls `theme`. Do not rename the Firestore fields; both phones must stay compatible across deploys.
+
 ## Commands
 
 There is no build step. Edit files and deploy.
@@ -43,12 +45,18 @@ Two independent data paths fan out from a phone that adds an item:
 | `type` field | Fields | Meaning |
 |---|---|---|
 | `category` | `name` (uppercased), `createdAt` | A list section |
-| `item` | `name`, `category` (category name, not id), `checked`, `deviceId`, `createdAt` | An entry under a category |
+| `item` | `name`, `category` (category name, not id), `checked`, `deviceId`, `createdAt`, optional `theme` | An entry under a category |
 | absent | `name`, `checked`, `createdAt` | Legacy items from before categories; rendered under a synthetic "DIVERS" block |
 
 Items reference categories by **name string**, so renaming a category is not supported and deleting one batch-deletes every item with that `category`. Keep that invariant if you touch category code.
 
 Second collection `fcm_tokens/{deviceId}` holds `{token, deviceId, ...}`. `deviceId` is generated once per browser and persisted in `localStorage`.
+
+Third collection `product_themes/{normalizedName}` holds `{theme, name, updatedAt}`: manual aisle corrections, learned once and reused for every future item with the same normalized name. Firestore rules must open it like the other two (see `NOTIFICATIONS.md`); if the rule is missing the app still works, only learning fails.
+
+### Aisles (`theme`)
+
+`THEMES` in `index.html` is the fixed, ordered list of aisles (store-walk order, `divers` last). Only the `key` is persisted. Resolution order in `themeOf(item)`: `item.theme` set by a manual edit, then `learnedThemes[normalizeName(name)]`, then `detectTheme(name)` (two-word `THEME_PHRASES` first, then single words from `THEME_KEYWORDS`, raw then singularized), then `divers`. Items are never migrated: existing items get an aisle at render time. `renderBlock` groups each store's items by aisle in `THEMES` order and hides aisle labels when everything is `divers`. Keywords are stored normalized (lowercase, no accents, singular); `pates` vs `pate` is a deliberate plural/singular split between pasta and pâté.
 
 ### Things that must change together
 
